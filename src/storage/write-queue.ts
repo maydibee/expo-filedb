@@ -3,10 +3,10 @@
  * in batches so the calling code never blocks on I/O.
  *
  * Deduplication: if the same key is enqueued again before the previous
- * write reaches disk, only the latest version is kept.
+ * write reaches disk, only the latest version is kept (moved to the end).
  */
 export class WriteQueue {
-  private queue: Array<{ key: string; fn: () => Promise<void> }> = []
+  private queue = new Map<string, () => Promise<void>>()
   private flushing = false
   private scheduled = false
   private flushResolvers: Array<() => void> = []
@@ -14,15 +14,14 @@ export class WriteQueue {
   constructor(private readonly batchSize: number = 10) {}
 
   enqueue(key: string, writeFn: () => Promise<void>): void {
-    const idx = this.queue.findIndex((w) => w.key === key)
-    if (idx >= 0) this.queue.splice(idx, 1)
-    this.queue.push({ key, fn: writeFn })
+    this.queue.delete(key)
+    this.queue.set(key, writeFn)
 
     if (!this.flushing && !this.scheduled) {
       this.scheduled = true
       Promise.resolve().then(() => {
         this.scheduled = false
-        if (!this.flushing && this.queue.length > 0) {
+        if (!this.flushing && this.queue.size > 0) {
           this.startFlush()
         }
       })
@@ -34,25 +33,35 @@ export class WriteQueue {
    * has been persisted to disk. Call before sync, export, or close.
    */
   async flush(): Promise<void> {
-    if (!this.flushing && this.queue.length === 0) return
+    if (!this.flushing && this.queue.size === 0) return
     return new Promise<void>((resolve) => {
       this.flushResolvers.push(resolve)
-      if (!this.flushing && this.queue.length > 0) {
+      if (!this.flushing && this.queue.size > 0) {
         this.startFlush()
       }
     })
   }
 
   get pending(): number {
-    return this.queue.length
+    return this.queue.size
+  }
+
+  private takeBatch(): Array<() => Promise<void>> {
+    const batch: Array<() => Promise<void>> = []
+    for (const [key, fn] of this.queue) {
+      if (batch.length >= this.batchSize) break
+      batch.push(fn)
+      this.queue.delete(key)
+    }
+    return batch
   }
 
   private async startFlush(): Promise<void> {
     this.flushing = true
-    while (this.queue.length > 0) {
-      const batch = this.queue.splice(0, this.batchSize)
+    while (this.queue.size > 0) {
+      const batch = this.takeBatch()
       try {
-        await Promise.all(batch.map((w) => w.fn()))
+        await Promise.all(batch.map((fn) => fn()))
       } catch (e) {
         console.warn('[expo-filedb] write-queue flush error:', e)
       }

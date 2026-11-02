@@ -11,6 +11,7 @@ High-performance embedded file-based database for React Native and Expo. Works w
 - [Creating a Store](#creating-a-store)
 - [CRUD Operations](#crud-operations)
 - [Querying](#querying)
+- [Indexes](#indexes)
 - [Transactions](#transactions)
 - [Relationships](#relationships)
 - [Observables & React Hooks](#observables--react-hooks)
@@ -24,6 +25,7 @@ High-performance embedded file-based database for React Native and Expo. Works w
 
 - Declarative model definitions with typed CRUD
 - In-memory read cache (instant reads after first load)
+- In-memory equality indexes for literal, `$eq`, and `$in` filters
 - Write-behind queue with deduplication
 - Transaction batching with automatic rollback
 - Segmented JSONL event log, O(1) append
@@ -136,7 +138,7 @@ const Post = defineModel<Post>('posts', {
 ```typescript
 field('string')
   .required()                                    // Must be present on insert
-  .indexed()                                     // Marked for future index support
+  .indexed()                                     // Schema marker only; see Indexes for query indexes
   .default('untitled')                           // Static default value
   .default(() => new Date().toISOString())       // Dynamic default (function)
   .validate(v => v.length > 0 || 'Cannot be empty')  // Custom validator
@@ -353,6 +355,42 @@ await store.users.find({
 })
 ```
 
+Sorting is stable: documents that compare equal keep their original order. A query with `where` and `limit` and no `orderBy` stops scanning once `offset + limit` matches are found.
+
+## Indexes
+
+Equality indexes are optional and live only in memory. Pass them through `engineOptions` when creating the store. `defaultIndexes` applies to every collection. `indexes` adds fields for specific collections. Dot paths are allowed. Both lists are combined.
+
+```typescript
+const store = await createStore({
+  name: 'myapp',
+  models: { plans: PlanModel, snags: SnagModel },
+  engineOptions: {
+    defaultIndexes: ['programId'],
+    indexes: {
+      plans: ['lot.programId', 'lot.id'],
+      snags: ['phase.id', 'plan.id', 'lot.id'],
+      SnagPlanStats: ['planId', 'lotId'],
+      visits: ['phaseId'],
+    },
+  },
+})
+```
+
+`find` uses an index when `where` constrains an indexed field, or `id`, by a literal (`{ programId: 'p1' }`), `{ field: { $eq: value } }`, or `{ field: { $in: [...] } }`. The constraint can sit at the top level or inside `$and`. The planner keeps the constraint with the fewest matching ids, then still evaluates the full `where` on those documents, so the result is the same as a full scan.
+
+These filters are not narrowed:
+
+- `$or`
+- range and string operators (`$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$nin`, `$contains`, `$startsWith`, `$endsWith`, `$exists`, `$regex`)
+- values that are not a string, a boolean, or a non-NaN number (objects, arrays, `null`, and `NaN` are not indexed)
+
+`id` is always eligible for this fast path. Other fields are used only when listed in `indexes` or `defaultIndexes`.
+
+Indexes are rebuilt when the collection is loaded from disk and updated on every insert, update, delete, and transaction rollback. Each indexed field stores a map from value to document ids, so memory grows with the number of documents for every indexed field. Index the fields you actually filter on.
+
+`field().indexed()` only records a schema flag. It does not build one of these indexes.
+
 ## Transactions
 
 Writes inside a transaction are batched into a single I/O operation. On failure, all changes roll back.
@@ -559,6 +597,8 @@ const store = await createStore({
   engineOptions: {
     viewsBasePath: `${rootPath}/views`,    // Override views directory
     skipEventLog: true,                     // Disable internal event logging
+    defaultIndexes: ['programId'],          // Equality indexes for every collection
+    indexes: { snags: ['phase.id'] },       // Extra equality indexes per collection
   },
 })
 ```
@@ -642,7 +682,7 @@ The storage engine combines ideas from several established approaches:
 | `insert` | O(1) amortized | Cache update + event segment + background view write |
 | `findById` (cached) | O(1) | Direct Map lookup |
 | `findById` (cold) | O(1) disk read | Single file read + cache population |
-| `find` (cached) | O(N) | In-memory filter, N = collection size |
+| `find` (cached) | O(N), or the smallest equality-index hit | In-memory filter. An indexed literal, `$eq`, or `$in` (including inside `$and`) scans only the matching ids; `id` always can. `$or` still scans the collection |
 | `find` (cold) | O(N) disk reads | Load all files + cache + filter |
 | `update` | O(1) amortized | Same as insert |
 | `delete` | O(1) amortized | Cache delete + background file delete |

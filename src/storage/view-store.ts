@@ -5,25 +5,58 @@ import type { FileSystemAdapter } from './fs-adapter'
  * Materialized view store — one JSON file per document.
  * Directory layout: {viewsRoot}/{collectionName}/{documentId}
  */
+const LOAD_BATCH_SIZE = 64
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 export class ViewStore {
+  private readonly inFlightLoads = new Map<string, Promise<Record<string, Document>>>()
+
   constructor(
     private readonly viewsRoot: string,
     private readonly fs: FileSystemAdapter,
   ) {}
 
-  async loadAll(collection: string): Promise<Record<string, Document>> {
+  /**
+   * Reads every document of a collection. Concurrent calls share one load.
+   * Files are read in parallel batches with a yield to the event loop before
+   * each batch, so a large collection never holds the JS thread for long.
+   * Unreadable or empty files are removed.
+   */
+  loadAll(collection: string): Promise<Record<string, Document>> {
+    const pending = this.inFlightLoads.get(collection)
+    if (pending) return pending
+    const load = this.loadAllInBatches(collection).finally(() => {
+      this.inFlightLoads.delete(collection)
+    })
+    this.inFlightLoads.set(collection, load)
+    return load
+  }
+
+  private async loadAllInBatches(collection: string): Promise<Record<string, Document>> {
     const dirPath = `${this.viewsRoot}/${collection}`
     const files = await this.fs.readDir(dirPath)
     const result: Record<string, Document> = {}
-
-    for (const file of files) {
-      const content = await this.fs.readFile(`${dirPath}/${file}`)
-      const doc = JSON.parse(content) as Document
-      if (doc == null) {
-        await this.fs.deleteFile(`${dirPath}/${file}`)
-        continue
+    for (let i = 0; i < files.length; i += LOAD_BATCH_SIZE) {
+      await yieldToEventLoop()
+      const batch = files.slice(i, i + LOAD_BATCH_SIZE)
+      const entries = await Promise.all(batch.map(async (file) => {
+        const filePath = `${dirPath}/${file}`
+        try {
+          return { file, filePath, doc: JSON.parse(await this.fs.readFile(filePath)) as Document | null }
+        } catch {
+          return { file, filePath, doc: null as Document | null }
+        }
+      }))
+      for (const { file, filePath, doc } of entries) {
+        if (doc == null) {
+          await this.fs.deleteFile(filePath)
+          continue
+        }
+        result[doc.id ?? file] = doc
       }
-      result[doc.id ?? file] = doc
     }
     return result
   }

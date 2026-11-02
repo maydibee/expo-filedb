@@ -1,8 +1,15 @@
 import type { QueryOperators, QueryOptions, WhereClause } from './types'
 
+export interface EqualityConstraint {
+  field: string
+  values: unknown[]
+}
+
 export function evaluateQuery<T extends Record<string, any>>(documents: T[], query: QueryOptions): T[] {
   let results = documents
-
+  if (query.where && !query.orderBy && query.limit !== undefined) {
+    return takeMatches(documents, query.where, query.offset ?? 0, query.limit)
+  }
   if (query.where) {
     results = results.filter((doc) => matchesWhere(doc, query.where!))
   }
@@ -20,6 +27,62 @@ export function evaluateQuery<T extends Record<string, any>>(documents: T[], que
   }
 
   return results
+}
+
+/** Stops scanning as soon as `offset + limit` matches are found. */
+function takeMatches<T extends Record<string, any>>(
+  documents: T[],
+  where: WhereClause,
+  offset: number,
+  limit: number,
+): T[] {
+  const results: T[] = []
+  if (limit <= 0) return results
+  let skipped = 0
+  for (const doc of documents) {
+    if (!matchesWhere(doc, where)) continue
+    if (skipped < offset) {
+      skipped++
+      continue
+    }
+    results.push(doc)
+    if (results.length >= limit) break
+  }
+  return results
+}
+
+function isIndexableValue(value: unknown): boolean {
+  const type = typeof value
+  return type === 'string' || type === 'boolean' || (type === 'number' && !Number.isNaN(value))
+}
+
+/**
+ * Lists the equality constraints every matching document must satisfy:
+ * `{ field: literal }`, `{ field: { $eq } }` and `{ field: { $in } }`, at the top level
+ * or nested in `$and`. Mirrors `matchesWhere`, which only evaluates `$and` (or `$or`)
+ * when present. `$or` branches are not narrowed.
+ */
+function collectEqualityConstraints(where: WhereClause, out: EqualityConstraint[] = []): EqualityConstraint[] {
+  if (where.$and) {
+    if (Array.isArray(where.$and)) {
+      for (const clause of where.$and) collectEqualityConstraints(clause, out)
+    }
+    return out
+  }
+  if (where.$or) return out
+  for (const [field, condition] of Object.entries(where)) {
+    if (field.startsWith('$')) continue
+    if (isOperatorObject(condition)) {
+      if (isIndexableValue(condition.$eq)) {
+        out.push({ field, values: [condition.$eq] })
+      } else if (Array.isArray(condition.$in) && condition.$in.every(isIndexableValue)) {
+        out.push({ field, values: Array.from(new Set(condition.$in)) })
+      }
+    } else if (isIndexableValue(condition)) {
+      out.push({ field, values: [condition] })
+    }
+  }
+  return out
 }
 
 export function matchesWhere(doc: Record<string, any>, where: WhereClause): boolean {
@@ -41,7 +104,7 @@ export function matchesWhere(doc: Record<string, any>, where: WhereClause): bool
   })
 }
 
-function isOperatorObject(condition: any): boolean {
+function isOperatorObject(condition: any): condition is QueryOperators {
   if (condition === null || condition === undefined || typeof condition !== 'object' || Array.isArray(condition)) {
     return false
   }
@@ -96,28 +159,50 @@ export function evaluateOperators(value: any, operators: QueryOperators): boolea
   return true
 }
 
-function comparableValue(v: any): number {
+function comparableValue(v: any): any {
   if (v instanceof Date) return v.getTime()
   if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)) return new Date(v).getTime()
   return v
 }
 
+/** Sort keys are computed once per document instead of on every comparison. */
 function sortDocuments<T extends Record<string, any>>(
   docs: T[],
   orderBy: Record<string, 'asc' | 'desc'>,
 ): T[] {
   const entries = Object.entries(orderBy)
-  return [...docs].sort((a, b) => {
-    for (const [field, direction] of entries) {
-      const aVal = comparableValue(getNestedValue(a, field))
-      const bVal = comparableValue(getNestedValue(b, field))
+  const decorated = docs.map((doc, position) => ({
+    doc,
+    position,
+    keys: entries.map(([field]) => comparableValue(getNestedValue(doc, field))),
+  }))
+  decorated.sort((a, b) => {
+    for (let i = 0; i < entries.length; i++) {
+      const direction = entries[i][1]
+      const aVal = a.keys[i]
+      const bVal = b.keys[i]
       if (aVal < bVal) return direction === 'asc' ? -1 : 1
       if (aVal > bVal) return direction === 'asc' ? 1 : -1
     }
-    return 0
+    return a.position - b.position
   })
+  return decorated.map((entry) => entry.doc)
 }
 
+const pathSegmentsCache = new Map<string, string[]>()
+
 export function getNestedValue(obj: Record<string, any>, path: string): any {
-  return path.split('.').reduce((current, key) => current?.[key], obj)
+  let segments = pathSegmentsCache.get(path)
+  if (!segments) {
+    segments = path.split('.')
+    pathSegmentsCache.set(path, segments)
+  }
+  let current = obj
+  for (let i = 0; i < segments.length; i++) {
+    if (current === null || current === undefined) return undefined
+    current = current[segments[i]]
+  }
+  return current
 }
+
+export { collectEqualityConstraints, isIndexableValue }

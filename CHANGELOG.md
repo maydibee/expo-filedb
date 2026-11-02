@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- **In-memory equality indexes.** `engineOptions.indexes` (per collection) and `engineOptions.defaultIndexes` (every collection) keep a value → ids hash for string, boolean, and non-NaN number fields, including dot paths. `find` narrows to the smallest index hit for a literal, `$eq`, or `$in` constraint at the top level or inside `$and`, plus an `id` fast path. `$or` and range operators are not narrowed. The full `where` is still evaluated, so results match a full scan. Indexes live only in memory, are rebuilt on load, and stay in sync on `set` / `delete` / `clear`, including transaction rollback.
+- **Early exit.** `evaluateQuery` with `where` and `limit` and no `orderBy` stops after `offset + limit` matches.
+- **Faster loads.** `ensureLoaded` dedupes concurrent loads per collection and fills the cache in chunks of 2000, yielding between chunks. A `clear` during load (for example `purge`) discards the stale snapshot and reads again. `ViewStore.loadAll` dedupes in-flight loads and reads files in parallel batches of 64.
+- **Write queue.** Pending writes are stored in a `Map`, so dedupe of the same key is O(1) and the latest write moves to the end.
+- **Query helpers.** `collectEqualityConstraints` and `isIndexableValue` are exported. Sort keys are computed once per document, and `getNestedValue` caches split paths.
+
+### Changed
+
+- **`ViewStore.loadAll`.** An unreadable or invalid-JSON view file is deleted and skipped. Previously only files containing `null` were removed; any other read or parse error aborted the load.
+- **`orderBy` sorting is stable.** Documents that compare equal keep their original order.
+
 ## 0.2.1
 
 ### Fixed

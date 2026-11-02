@@ -6,9 +6,10 @@ import type {
   Observable,
   QueryOptions,
   RelationshipDef,
+  WhereClause,
 } from './types'
 import { CollectionObservable } from './observable'
-import { evaluateQuery } from './query'
+import { collectEqualityConstraints, evaluateQuery } from './query'
 import { applyDefaults, validateDocument } from './schema'
 import type { StorageEngine } from './storage/storage-engine'
 
@@ -252,8 +253,8 @@ export class Collection<T extends Document = Document> {
    */
   async find(query: QueryOptions = {}): Promise<T[]> {
     await this.engine.ensureLoaded(this.name)
-    const all = this.engine.cache.values(this.name) as T[]
-    let results = evaluateQuery(all, query)
+    const source = (query.where && this.indexedCandidates(query.where)) ?? (this.engine.cache.values(this.name) as T[])
+    let results = evaluateQuery(source, query)
 
     if (query.include && query.include.length > 0) {
       results = await this.resolveIncludes(results, query.include)
@@ -284,6 +285,38 @@ export class Collection<T extends Document = Document> {
   /** Subscribe to a single document. Fires on every change. */
   observeOne(id: Identifier): Observable<T | null> {
     return this.observable.observeOne(id)
+  }
+
+  /**
+   * Narrows a query to the documents of the smallest matching equality index.
+   * The full `where` is still evaluated on them, so results are unchanged;
+   * returns `null` when no constraint is backed by an index.
+   */
+  private indexedCandidates(where: WhereClause): T[] | null {
+    const cache = this.engine.cache
+    let best: { idSets: Array<ReadonlySet<string> | readonly unknown[]>; size: number } | null = null
+    for (const { field, values } of collectEqualityConstraints(where)) {
+      let idSets: Array<ReadonlySet<string> | readonly unknown[]>
+      if (field === 'id') {
+        idSets = values.map((value) => [value])
+      } else if (cache.hasIndex(this.name, field)) {
+        idSets = values.map((value) => cache.lookup(this.name, field, value)!)
+      } else {
+        continue
+      }
+      const size = idSets.reduce((total, ids) => total + (Array.isArray(ids) ? ids.length : (ids as ReadonlySet<string>).size), 0)
+      if (!best || size < best.size) best = { idSets, size }
+      if (size === 0) break
+    }
+    if (!best) return null
+    const docs: T[] = []
+    for (const ids of best.idSets) {
+      for (const id of ids) {
+        const doc = cache.get(this.name, id as string) as T | undefined
+        if (doc) docs.push(doc)
+      }
+    }
+    return docs
   }
 
   /** @internal Used by the migration runner to temporarily disable schema validation. */
