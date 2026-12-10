@@ -11,7 +11,7 @@ export function evaluateQuery<T extends Record<string, any>>(documents: T[], que
     return takeMatches(documents, query.where, query.offset ?? 0, query.limit)
   }
   if (query.where) {
-    results = results.filter((doc) => matchesWhere(doc, query.where!))
+    results = results.filter(compileWhere(query.where))
   }
 
   if (query.orderBy) {
@@ -39,8 +39,9 @@ function takeMatches<T extends Record<string, any>>(
   const results: T[] = []
   if (limit <= 0) return results
   let skipped = 0
+  const matches = compileWhere(where)
   for (const doc of documents) {
-    if (!matchesWhere(doc, where)) continue
+    if (!matches(doc)) continue
     if (skipped < offset) {
       skipped++
       continue
@@ -83,6 +84,121 @@ function collectEqualityConstraints(where: WhereClause, out: EqualityConstraint[
     }
   }
   return out
+}
+
+type DocPredicate = (doc: Record<string, any>) => boolean
+type ValuePredicate = (value: any) => boolean
+
+/**
+ * Compiles a where clause into a predicate with the semantics of `matchesWhere`. The per-query work
+ * (walking entries, detecting operator objects, lower-casing targets, building regexes) is done once
+ * instead of once per document, so a scan allocates nothing per document.
+ */
+export function compileWhere(where: WhereClause): DocPredicate {
+  if (where.$and) {
+    if (!Array.isArray(where.$and)) return (doc) => matchesWhere(doc, where)
+    const clauses = where.$and.map(compileWhere)
+    return (doc) => clauses.every((clause) => clause(doc))
+  }
+  if (where.$or) {
+    if (!Array.isArray(where.$or)) return (doc) => matchesWhere(doc, where)
+    const clauses = where.$or.map(compileWhere)
+    return (doc) => clauses.some((clause) => clause(doc))
+  }
+
+  const checks: DocPredicate[] = []
+  for (const [field, condition] of Object.entries(where)) {
+    if (field === '$and' || field === '$or') continue
+    if (isOperatorObject(condition)) {
+      const test = compileOperators(condition as QueryOperators)
+      checks.push((doc) => test(getNestedValue(doc, field)))
+    } else {
+      checks.push((doc) => getNestedValue(doc, field) === condition)
+    }
+  }
+  return (doc) => {
+    for (let i = 0; i < checks.length; i++) {
+      if (!checks[i](doc)) return false
+    }
+    return true
+  }
+}
+
+function compileOperators(operators: QueryOperators): ValuePredicate {
+  const tests: ValuePredicate[] = []
+  for (const [op, target] of Object.entries(operators)) {
+    if (target === undefined) continue
+    switch (op) {
+      case '$eq':
+        tests.push((value) => value === target)
+        break
+      case '$ne':
+        tests.push((value) => value !== target)
+        break
+      case '$gt': {
+        const bound = comparableValue(target)
+        tests.push((value) => comparableValue(value) > bound)
+        break
+      }
+      case '$gte': {
+        const bound = comparableValue(target)
+        tests.push((value) => comparableValue(value) >= bound)
+        break
+      }
+      case '$lt': {
+        const bound = comparableValue(target)
+        tests.push((value) => comparableValue(value) < bound)
+        break
+      }
+      case '$lte': {
+        const bound = comparableValue(target)
+        tests.push((value) => comparableValue(value) <= bound)
+        break
+      }
+      case '$in':
+        if (!Array.isArray(target)) return () => false
+        tests.push((value) => target.includes(value))
+        break
+      case '$nin':
+        if (!Array.isArray(target)) return () => false
+        tests.push((value) => !target.includes(value))
+        break
+      case '$contains': {
+        const needle = String(target).toLowerCase()
+        tests.push((value) => String(value ?? '').toLowerCase().includes(needle))
+        break
+      }
+      case '$startsWith': {
+        const needle = String(target).toLowerCase()
+        tests.push((value) => String(value ?? '').toLowerCase().startsWith(needle))
+        break
+      }
+      case '$endsWith': {
+        const needle = String(target).toLowerCase()
+        tests.push((value) => String(value ?? '').toLowerCase().endsWith(needle))
+        break
+      }
+      case '$exists':
+        tests.push((value) => (value !== undefined && value !== null) === target)
+        break
+      case '$regex': {
+        const regex = new RegExp(target as string)
+        // A global or sticky regex keeps lastIndex between test() calls: build one per call as before.
+        tests.push(
+          regex.global || regex.sticky
+            ? (value) => new RegExp(target as string).test(String(value ?? ''))
+            : (value) => regex.test(String(value ?? '')),
+        )
+        break
+      }
+    }
+  }
+  return (value) => {
+    for (let i = 0; i < tests.length; i++) {
+      if (!tests[i](value)) return false
+    }
+    return true
+  }
 }
 
 export function matchesWhere(doc: Record<string, any>, where: WhereClause): boolean {

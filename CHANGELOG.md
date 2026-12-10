@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`where` is compiled once per query.** `evaluateQuery` (and the `limit` early-exit path) turns the clause into a predicate before scanning, so entries, operator detection, lower-cased targets and regexes are built once instead of once per document. Results are unchanged (`compileWhere` mirrors `matchesWhere`, including `$and` / `$or`, non-array `$in` / `$nin` and stateful `g` / `y` regexes). On a 29k-document collection a scan went from ~100 MB to ~13 MB allocated.
+
 ## 0.3.0
 
 ### Added

@@ -1,4 +1,4 @@
-import { evaluateQuery, matchesWhere, evaluateOperators } from '../src/query'
+import { compileWhere, evaluateQuery, matchesWhere, evaluateOperators } from '../src/query'
 
 describe('evaluateOperators', () => {
   it('$eq matches equal values', () => {
@@ -119,5 +119,73 @@ describe('evaluateQuery', () => {
       limit: 2,
     })
     expect(result.map((d) => d.name)).toEqual(['Alice', 'Diana'])
+  })
+})
+
+describe('compileWhere', () => {
+  const docs: Record<string, any>[] = [
+    { id: '1', a: 1, b: 'Hello', c: { d: 'x' }, t: '2026-01-02T00:00:00Z', tags: ['p'], n: null },
+    { id: '2', a: 2, b: 'world', c: { d: 'y' }, t: '2026-03-02T00:00:00Z', flag: true },
+    { id: '3', a: 3, b: null, c: null },
+    { id: '4', a: 0, b: 'HELLO world', c: { d: 'x' }, t: new Date('2026-02-15T00:00:00Z'), flag: false },
+    { id: '5' },
+  ]
+
+  const wheres: any[] = [
+    {},
+    { a: 1 },
+    { a: { $eq: 2 } },
+    { a: { $ne: 2 } },
+    { a: { $gt: 1, $lte: 3 } },
+    { a: { $gte: 0, $lt: 2 } },
+    { a: { $in: [1, 3] } },
+    { a: { $nin: [1, 3] } },
+    { a: { $in: 'not-an-array' } },
+    { a: { $nin: 'not-an-array' } },
+    { b: { $contains: 'ELL' } },
+    { b: { $startsWith: 'he' } },
+    { b: { $endsWith: 'LD' } },
+    { b: { $startsWith: 'he', $endsWith: 'lo' } },
+    { b: { $exists: true } },
+    { b: { $exists: false } },
+    { b: { $regex: '^w' } },
+    { b: { $regex: /o/g } },
+    { 'c.d': 'x' },
+    { 'c.d': { $ne: 'y' } },
+    { t: { $gt: '2026-02-01T00:00:00Z' } },
+    { t: { $lt: new Date('2026-02-20T00:00:00Z') } },
+    { flag: true },
+    { flag: { $eq: undefined } },
+    { n: null },
+    { a: 1, b: 'Hello' },
+    { $or: [{ a: 2 }, { 'c.d': 'x' }] },
+    { $and: [{ a: { $gte: 2 } }, { b: { $exists: true } }] },
+    { $and: [{ $or: [{ a: 1 }, { a: 4 }] }, { 'c.d': 'x' }] },
+    { $or: [] },
+    { $and: [] },
+  ]
+
+  it.each(wheres.map((where) => [JSON.stringify(where, (_, v) => (v instanceof RegExp ? String(v) : v)), where]))(
+    'matches matchesWhere for %s',
+    (_, where) => {
+      const predicate = compileWhere(where)
+      for (const doc of docs) {
+        expect(predicate(doc)).toBe(matchesWhere(doc, where))
+      }
+    },
+  )
+
+  it('gives the same results as matchesWhere through evaluateQuery, with and without limit', () => {
+    for (const where of wheres) {
+      const expected = docs.filter((doc) => matchesWhere(doc, where))
+      expect(evaluateQuery(docs, { where })).toEqual(expected)
+      expect(evaluateQuery(docs, { where, limit: 2 })).toEqual(expected.slice(0, 2))
+      expect(evaluateQuery(docs, { where, offset: 1, limit: 1 })).toEqual(expected.slice(1, 2))
+    }
+  })
+
+  it('keeps a global regex stateless across documents', () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ id: String(i), b: 'foo' }))
+    expect(evaluateQuery(many, { where: { b: { $regex: /foo/g } } })).toHaveLength(6)
   })
 })
