@@ -95,15 +95,28 @@ type ValuePredicate = (value: any) => boolean
  * instead of once per document, so a scan allocates nothing per document.
  */
 export function compileWhere(where: WhereClause): DocPredicate {
+  // Not a clause object (e.g. a null entry of $and/$or): matchesWhere throws for it, but only when a document
+  // reaches it. Evaluating it per document keeps that timing.
+  if (where === null || typeof where !== 'object') return (doc) => matchesWhere(doc, where)
   if (where.$and) {
     if (!Array.isArray(where.$and)) return (doc) => matchesWhere(doc, where)
     const clauses = where.$and.map(compileWhere)
-    return (doc) => clauses.every((clause) => clause(doc))
+    return (doc) => {
+      for (let i = 0; i < clauses.length; i++) {
+        if (!clauses[i](doc)) return false
+      }
+      return true
+    }
   }
   if (where.$or) {
     if (!Array.isArray(where.$or)) return (doc) => matchesWhere(doc, where)
     const clauses = where.$or.map(compileWhere)
-    return (doc) => clauses.some((clause) => clause(doc))
+    return (doc) => {
+      for (let i = 0; i < clauses.length; i++) {
+        if (clauses[i](doc)) return true
+      }
+      return false
+    }
   }
 
   const checks: DocPredicate[] = []
@@ -182,7 +195,14 @@ function compileOperators(operators: QueryOperators): ValuePredicate {
         tests.push((value) => (value !== undefined && value !== null) === target)
         break
       case '$regex': {
-        const regex = new RegExp(target as string)
+        let regex: RegExp
+        try {
+          regex = new RegExp(target as string)
+        } catch {
+          // An invalid pattern throws when a document is tested, as in evaluateOperators, not when the query is built.
+          tests.push((value) => evaluateOperators(value, { $regex: target } as QueryOperators))
+          break
+        }
         // A global or sticky regex keeps lastIndex between test() calls: build one per call as before.
         tests.push(
           regex.global || regex.sticky

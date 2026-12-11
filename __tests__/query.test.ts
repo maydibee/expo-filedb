@@ -189,3 +189,28 @@ describe('compileWhere', () => {
     expect(evaluateQuery(many, { where: { b: { $regex: /foo/g } } })).toHaveLength(6)
   })
 })
+
+describe('compileWhere error timing', () => {
+  it('does not throw for an invalid $regex that no document reaches', () => {
+    expect(() => evaluateQuery([{ a: 1 }], { where: { $or: [{ a: 1 }, { b: { $regex: '(' } }] } })).not.toThrow()
+    expect(() => evaluateQuery([], { where: { b: { $regex: '(' } } })).not.toThrow()
+  })
+
+  it('throws like matchesWhere once a document reaches an invalid $regex', () => {
+    const where = { $or: [{ a: 1 }, { b: { $regex: '(' } }] }
+    expect(() => matchesWhere({ a: 2, b: 'x' }, where)).toThrow(SyntaxError)
+    expect(() => evaluateQuery([{ a: 2, b: 'x' }], { where })).toThrow(SyntaxError)
+  })
+
+  it('treats a null clause like matchesWhere: an error only when a document reaches it', () => {
+    const where = { $or: [{ a: 1 }, null as any] }
+    expect(evaluateQuery([{ a: 1 }], { where })).toEqual([{ a: 1 }])
+    expect(() => matchesWhere({ a: 2 }, where)).toThrow(TypeError)
+    expect(() => evaluateQuery([{ a: 2 }], { where })).toThrow(TypeError)
+  })
+
+  it('keeps empty $and and $or results', () => {
+    expect(compileWhere({ $and: [] })({ a: 1 })).toBe(matchesWhere({ a: 1 }, { $and: [] }))
+    expect(compileWhere({ $or: [] })({ a: 1 })).toBe(matchesWhere({ a: 1 }, { $or: [] }))
+  })
+})
