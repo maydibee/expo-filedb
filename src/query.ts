@@ -139,8 +139,9 @@ export function compileWhere(where: WhereClause): DocPredicate {
 
 function compileOperators(operators: QueryOperators): ValuePredicate {
   const tests: ValuePredicate[] = []
-  for (const [op, target] of Object.entries(operators)) {
+  for (const [key, target] of Object.entries(operators)) {
     if (target === undefined) continue
+    const op = key as keyof QueryOperators
     switch (op) {
       case '$eq':
         tests.push((value) => value === target)
@@ -211,6 +212,12 @@ function compileOperators(operators: QueryOperators): ValuePredicate {
         )
         break
       }
+      default: {
+        // Mirrors evaluateOperators: an operator added to QueryOperators must be handled in both (compile error).
+        // A key outside the type is ignored, as there.
+        const unhandled: never = op
+        void unhandled
+      }
     }
   }
   return (value) => {
@@ -248,8 +255,9 @@ function isOperatorObject(condition: any): condition is QueryOperators {
 }
 
 export function evaluateOperators(value: any, operators: QueryOperators): boolean {
-  for (const [op, target] of Object.entries(operators)) {
+  for (const [key, target] of Object.entries(operators)) {
     if (target === undefined) continue
+    const op = key as keyof QueryOperators
     switch (op) {
       case '$eq':
         if (value !== target) return false
@@ -290,6 +298,11 @@ export function evaluateOperators(value: any, operators: QueryOperators): boolea
       case '$regex':
         if (!new RegExp(target as string).test(String(value ?? ''))) return false
         break
+      default: {
+        // Mirrors compileOperators: an operator added to QueryOperators must be handled in both (compile error).
+        const unhandled: never = op
+        void unhandled
+      }
     }
   }
   return true
