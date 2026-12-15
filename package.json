@@ -1,6 +1,6 @@
 {
   "name": "expo-filedb",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "High-performance embedded file-based database for React Native and Expo. No native modules. No ejecting. Just fast.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
