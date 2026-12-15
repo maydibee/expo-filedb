@@ -100,7 +100,7 @@ export function compileWhere(where: WhereClause): DocPredicate {
   if (where === null || typeof where !== 'object') return (doc) => matchesWhere(doc, where)
   if (where.$and) {
     if (!Array.isArray(where.$and)) return (doc) => matchesWhere(doc, where)
-    const clauses = where.$and.map(compileWhere)
+    const clauses = compileClauses(where.$and)
     return (doc) => {
       for (let i = 0; i < clauses.length; i++) {
         if (!clauses[i](doc)) return false
@@ -110,7 +110,7 @@ export function compileWhere(where: WhereClause): DocPredicate {
   }
   if (where.$or) {
     if (!Array.isArray(where.$or)) return (doc) => matchesWhere(doc, where)
-    const clauses = where.$or.map(compileWhere)
+    const clauses = compileClauses(where.$or)
     return (doc) => {
       for (let i = 0; i < clauses.length; i++) {
         if (clauses[i](doc)) return true
@@ -134,6 +134,23 @@ export function compileWhere(where: WhereClause): DocPredicate {
       if (!checks[i](doc)) return false
     }
     return true
+  }
+}
+
+/** Compiles the entries of `$and` / `$or`. Like `every` / `some` in `matchesWhere`, skips holes of a sparse array. */
+function compileClauses(clauses: WhereClause[]): DocPredicate[] {
+  const compiled: DocPredicate[] = []
+  clauses.forEach((clause) => compiled.push(compileWhere(clause)))
+  return compiled
+}
+
+/** Lower-cases a string operator's target once, or defers to evaluateOperators when it cannot become a string. */
+function compileStringNeedle(op: '$contains' | '$startsWith' | '$endsWith', target: unknown): string | ValuePredicate {
+  try {
+    return String(target).toLowerCase()
+  } catch {
+    // Throws when a document is tested, as in evaluateOperators, not when the query is built.
+    return (value) => evaluateOperators(value, { [op]: target } as QueryOperators)
   }
 }
 
@@ -170,26 +187,34 @@ function compileOperators(operators: QueryOperators): ValuePredicate {
         break
       }
       case '$in':
-        if (!Array.isArray(target)) return () => false
+        // A non-array target fails every document, after the operators before it (which may throw) and
+        // without evaluating the ones after it, as in evaluateOperators.
+        if (!Array.isArray(target)) return allOf([...tests, () => false])
         tests.push((value) => target.includes(value))
         break
       case '$nin':
-        if (!Array.isArray(target)) return () => false
+        if (!Array.isArray(target)) return allOf([...tests, () => false])
         tests.push((value) => !target.includes(value))
         break
       case '$contains': {
-        const needle = String(target).toLowerCase()
-        tests.push((value) => String(value ?? '').toLowerCase().includes(needle))
+        const needle = compileStringNeedle(op, target)
+        tests.push(
+          typeof needle === 'string' ? (value) => String(value ?? '').toLowerCase().includes(needle) : needle,
+        )
         break
       }
       case '$startsWith': {
-        const needle = String(target).toLowerCase()
-        tests.push((value) => String(value ?? '').toLowerCase().startsWith(needle))
+        const needle = compileStringNeedle(op, target)
+        tests.push(
+          typeof needle === 'string' ? (value) => String(value ?? '').toLowerCase().startsWith(needle) : needle,
+        )
         break
       }
       case '$endsWith': {
-        const needle = String(target).toLowerCase()
-        tests.push((value) => String(value ?? '').toLowerCase().endsWith(needle))
+        const needle = compileStringNeedle(op, target)
+        tests.push(
+          typeof needle === 'string' ? (value) => String(value ?? '').toLowerCase().endsWith(needle) : needle,
+        )
         break
       }
       case '$exists':
@@ -220,6 +245,10 @@ function compileOperators(operators: QueryOperators): ValuePredicate {
       }
     }
   }
+  return allOf(tests)
+}
+
+function allOf(tests: ValuePredicate[]): ValuePredicate {
   return (value) => {
     for (let i = 0; i < tests.length; i++) {
       if (!tests[i](value)) return false

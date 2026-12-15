@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Sparse `$and` / `$or` arrays.** A clause array with holes (for example built with `clauses[i] = ...` under conditions) threw `clauses[i] is not a function` in 0.3.1 through `find`, `count`, `findOne`, `deleteMany` and `evaluateQuery`, and `observe` stopped emitting. Holes are skipped again, as in 0.3.0. Through `find`, a sparse top-level `$and` still throws, as in 0.3.0.
+- **Error timing of compiled clauses**, two cases where 0.3.1 differed from 0.3.0:
+  - an invalid `$regex` followed by a non-array `$in` / `$nin` in the same operator object returned no match instead of throwing;
+  - a `$contains` / `$startsWith` / `$endsWith` target that cannot be converted to a string (such as `Object.create(null)`) threw when the query was built, even on an empty collection or in an `$or` branch no document reaches. It throws again only when a document reaches it.
+
 ## 0.3.1
 
 ### Changed

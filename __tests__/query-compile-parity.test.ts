@@ -4,7 +4,7 @@ import type { QueryOptions, WhereClause } from '../src/types'
 import { MockFileSystem } from './mock-fs'
 
 // Parity of 0.3.1's compiled where clauses (compileWhere) with 0.3.0's per-document matchesWhere.
-// Cases marked `it.failing` are regressions found in the 0.3.1 review: flip them to `it` with the fix.
+// Includes the regressions found in the 0.3.1 review: holes in sparse $and / $or, and error timing.
 
 const ids = (docs: Array<{ id: string }>) => docs.map((d) => d.id)
 
@@ -26,23 +26,23 @@ describe('sparse $and / $or arrays: holes are skipped, as every / some did', () 
     expect(matchesWhere(docs[1], { $and: sparse(1, { n: 2 }) })).toBe(true)
   })
 
-  it.failing('evaluateQuery skips holes in $or', () => {
+  it('evaluateQuery skips holes in $or', () => {
     expect(ids(evaluateQuery(docs, { where: { $or: sparse(1, { n: 2 }) } }))).toEqual(['2'])
   })
 
-  it.failing('evaluateQuery skips holes in $or on the limit path', () => {
+  it('evaluateQuery skips holes in $or on the limit path', () => {
     expect(ids(evaluateQuery(docs, { where: { $or: sparse(1, { n: 2 }) }, limit: 1 }))).toEqual(['2'])
   })
 
-  it.failing('evaluateQuery skips holes in $and', () => {
+  it('evaluateQuery skips holes in $and', () => {
     expect(ids(evaluateQuery(docs, { where: { $and: sparse(1, { n: 2 }) } }))).toEqual(['2'])
   })
 
-  it.failing('evaluateQuery skips holes in a $and nested in $or', () => {
+  it('evaluateQuery skips holes in a $and nested in $or', () => {
     expect(ids(evaluateQuery(docs, { where: { $or: [{ $and: sparse(1, { n: 1 }) }] } }))).toEqual(['1'])
   })
 
-  it.failing('Collection.find / count / observe skip holes in $or', async () => {
+  it('Collection.find / count / observe skip holes in $or', async () => {
     const db = await createFileDB({ name: 'sparse', collections: { c: { schema: {} } } }, new MockFileSystem(), '/root', {
       skipEventLog: true,
     })
@@ -70,7 +70,7 @@ describe('error timing', () => {
     },
   }
 
-  it.failing.each([
+  it.each([
     ['$in', { f: { $regex: '(', $in: 'x' } }],
     ['$nin', { f: { $regex: '(', $nin: 5 } }],
   ])('an invalid $regex before a non-array %s still throws when a document reaches it', (_op, where) => {
@@ -90,16 +90,16 @@ describe('error timing', () => {
     expect(evaluateQuery(docs, { where: { f: { $in: 'x', $contains: throwingToString } } as any })).toEqual([])
   })
 
-  it.failing('a $contains target that cannot become a string does not throw on an empty collection', () => {
+  it('a $contains target that cannot become a string does not throw on an empty collection', () => {
     expect(evaluateQuery([], { where: { f: { $contains: throwingToString as any } } })).toEqual([])
   })
 
-  it.failing('a $startsWith target that cannot become a string does not throw in an unreached $or branch', () => {
+  it('a $startsWith target that cannot become a string does not throw in an unreached $or branch', () => {
     const where: WhereClause = { $or: [{ n: { $gte: 0 } }, { f: { $startsWith: Object.create(null) } }] }
     expect(ids(evaluateQuery(docs, { where }))).toEqual(['a', 'b'])
   })
 
-  it.failing('an $endsWith target that cannot become a string does not throw after a field that rules every document out', () => {
+  it('an $endsWith target that cannot become a string does not throw after a field that rules every document out', () => {
     expect(evaluateQuery(docs, { where: { n: 99, f: { $endsWith: throwingToString as any } } })).toEqual([])
   })
 
