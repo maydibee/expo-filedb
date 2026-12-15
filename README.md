@@ -316,10 +316,10 @@ const count = await store.users.count({
 | `$in` | In array | `{ status: { $in: ['active', 'pending'] } }` |
 | `$nin` | Not in array | `{ status: { $nin: ['deleted'] } }` |
 | `$contains` | String contains (case-insensitive) | `{ name: { $contains: 'john' } }` |
-| `$startsWith` | String starts with | `{ name: { $startsWith: 'A' } }` |
-| `$endsWith` | String ends with | `{ email: { $endsWith: '.com' } }` |
-| `$exists` | Field exists | `{ avatar: { $exists: true } }` |
-| `$regex` | Regular expression | `{ code: { $regex: '^[A-Z]{3}' } }` |
+| `$startsWith` | String starts with (case-insensitive) | `{ name: { $startsWith: 'A' } }` |
+| `$endsWith` | String ends with (case-insensitive) | `{ email: { $endsWith: '.com' } }` |
+| `$exists` | Field is neither `undefined` nor `null` | `{ avatar: { $exists: true } }` |
+| `$regex` | Regular expression pattern (a string, no flags) | `{ code: { $regex: '^[A-Z]{3}' } }` |
 
 ### Logical Operators
 
@@ -355,7 +355,7 @@ await store.users.find({
 })
 ```
 
-Sorting is stable: documents that compare equal keep their original order. A query with `where` and `limit` and no `orderBy` stops scanning once `offset + limit` matches are found.
+Sorting is stable: documents that compare equal keep their original order. A query with `where` and `limit` and no `orderBy` stops scanning once `offset + limit` matches are found. The `where` clause is compiled once per query (operator objects, lower-cased string targets and regexes are prepared before the scan), so a mutated or reused query object takes effect on the next call.
 
 ## Indexes
 
