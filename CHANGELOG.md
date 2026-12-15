@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 ### Changed
 
 - **`where` is compiled once per query.** `evaluateQuery` (and the `limit` early-exit path) turns the clause into a predicate before scanning, so entries, operator detection, lower-cased targets and regexes are built once instead of once per document. Results are unchanged (`compileWhere` mirrors `matchesWhere`, including `$and` / `$or`, non-array `$in` / `$nin` and stateful `g` / `y` regexes). On a 29k-document collection a scan went from ~100 MB to ~13 MB allocated.
   - Errors keep their timing: an invalid `$regex` or a `null` clause inside `$and` / `$or` throws when a document reaches it, as before, not when the query is built. `$and` / `$or` allocate nothing per document.
+- **Operator evaluators stay in step.** `compileWhere`'s operator compiler and the public `evaluateOperators` both end with an exhaustiveness check, so an operator added to `QueryOperators` fails the build until both handle it. No runtime change.
 
 ## 0.3.0
 
