@@ -9,6 +9,14 @@
   - an invalid `$regex` followed by a non-array `$in` / `$nin` in the same operator object returned no match instead of throwing;
   - a `$contains` / `$startsWith` / `$endsWith` target that cannot be converted to a string (such as `Object.create(null)`) threw when the query was built, even on an empty collection or in an `$or` branch no document reaches. It throws again only when a document reaches it.
 
+### Notes
+
+- Since 0.3.1, values in a `where` clause are read once per query instead of once per document. A getter or `Proxy` in a query object is therefore read fewer times, and a getter that throws now throws even when no document is tested (for example on an empty collection).
+
+### Docs
+
+- README operator table: `$startsWith` and `$endsWith` are case-insensitive, `$exists` treats `null` as missing, and `$regex` takes a pattern string without flags. The query section notes that `where` is compiled once per query.
+
 ## 0.3.1
 
 ### Changed
